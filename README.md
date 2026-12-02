@@ -1,3 +1,32 @@
+# davs2 — Décodeur vidéo open source AVS2-P2 / IEEE 1857.4
+
+**davs2** est un décodeur vidéo haute performance et open source implémentant la norme **AVS2-P2 (IEEE 1857.4)**. Ce dépôt est un fork de l'implémentation de référence conçue pour le décodage rapide de flux vidéo haute définition (1080p, 4K, 8K), notamment grâce à des optimisations assembleur SIMD (SSE, AVX2) et au traitement multithread.
+
+---
+
+## À quoi sert ce projet ?
+
+* **Décodage de flux bruts AVS2** : conversion de fichiers binaires compressés en AVS2 (`.avs2`, `.bin`) vers des formats vidéo bruts (`.yuv`).
+* **Intégration multimédia (FFmpeg / VLC)** : fourniture de la bibliothèque partagée (`libdavs2`) permettant aux lecteurs et transcodeurs multimédias de prendre en charge le codec AVS2.
+* **Développement C/C++** : mise à disposition d'une API C (`davs2.h`) pour intégrer le décodage matériel/logiciel AVS2 dans des applications tierces.
+
+---
+
+## Pré-requis
+
+Avant de compiler et d'installer **davs2**, assurez-vous de disposer des outils suivants sur un environnement Unix/Linux :
+
+* **Compilateur C/C++** : `gcc` (version 4.8 ou supérieure) ou `clang`
+* **Outils de compilation** : `make`, `bash`, `pkg-config`
+* **Assembleur (recommandé pour les performances)** : `yasm` (≥ 1.2.0) ou `nasm` (≥ 2.13) pour les optimisations x86 SIMD
+* **Gestionnaire de versions** : `git`
+
+### Installation des pré-requis (Debian / Ubuntu)
+
+```bash
+sudo apt update
+sudo apt install -y build-essential git yasm nasm pkg-config
+
 # davs2
 **davs2** is an open-source decoder of `AVS2-P2/IEEE1857.4` video coding standard.
 
