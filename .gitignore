@@ -47,3 +47,6 @@ config.h
 *.ipdb
 version.h
 
+
+# reference streams of the regression test (tests/run-tests.sh)
+!tests/data/*.avs

@@ -2525,7 +2525,7 @@ void davs2_get_intra_pred(davs2_row_rec_t *row_rec, cu_t *p_cu, int predmode, in
     i_src = i_pred;
     pTL   = p_pred - i_src - 1;
 
-    gf_davs2.fill_edge_f[xy](pTL, i_src, row_rec->ctu_border[0].rec_top + ctu_x - ctu_y, EP, avail, bsx, bsy);
+    gf_davs2.fill_edge_f[xy](pTL, i_src, CTU_REC_TOP(row_rec->ctu_border[0]) + ctu_x - ctu_y, EP, avail, bsx, bsy);
 
     intra_pred(EP, p_pred, i_pred, predmode, bsy, bsx, avail);
 }
@@ -2563,8 +2563,8 @@ void davs2_get_intra_pred_chroma(davs2_row_rec_t *row_rec, cu_t *p_cu, int ctu_c
     /* 参考边界可用性判断与参考边界填充 */
     avail = get_intra_neighbors(row_rec->h, b8_x, b8_y, bsize_c << 1, bsize_c << 1, p_cu->i_slice_nr);
 
-    gf_davs2.fill_edge_f[xy](pTL_u, i_src, row_rec->ctu_border[1].rec_top + ctu_c_x - ctu_c_y, EP_u, avail, bsize_c, bsize_c);
-    gf_davs2.fill_edge_f[xy](pTL_v, i_src, row_rec->ctu_border[2].rec_top + ctu_c_x - ctu_c_y, EP_v, avail, bsize_c, bsize_c);
+    gf_davs2.fill_edge_f[xy](pTL_u, i_src, CTU_REC_TOP(row_rec->ctu_border[1]) + ctu_c_x - ctu_c_y, EP_u, avail, bsize_c, bsize_c);
+    gf_davs2.fill_edge_f[xy](pTL_v, i_src, CTU_REC_TOP(row_rec->ctu_border[2]) + ctu_c_x - ctu_c_y, EP_v, avail, bsize_c, bsize_c);
 
     /* 执行预测 */
     intra_pred(EP_u, p_pred_u, i_pred, real_mode, bsize_c, bsize_c, avail);

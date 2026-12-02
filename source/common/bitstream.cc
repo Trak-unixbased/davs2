@@ -79,14 +79,25 @@ int bs_left_bytes(davs2_bs_t *bs)
  * Return     : TRUE for slice header, otherwise FALSE
  * ---------------------------------------------------------------------------
  */
+/* '00 00 01' start code prefix test: byte accesses only (the former
+ * '*(uint32_t *)p' loads were unaligned - undefined behaviour, may fault on
+ * ARMv7 if merged into ldrd/ldm - and assumed a little-endian CPU) */
+static ALWAYS_INLINE int is_start_code_prefix(const uint8_t *p)
+{
+    return p[0] == 0 && p[1] == 0 && p[2] == 1;
+}
+
 int found_slice_header(davs2_bs_t *bs)
 {
     int num_bytes = 4;
 
     for (; num_bytes; num_bytes--) {
-        uint8_t *data = bs->p_stream + ((bs->i_bit_pos + 7) >> 3);
-        uint32_t code = *(uint32_t *)data;
-        if ((code & 0x00FFFFFF) == 0x00010000 && ((code >> 24) <= SC_SLICE_CODE_MAX)) {
+        int i_byte = (bs->i_bit_pos + 7) >> 3;
+        uint8_t *data = bs->p_stream + i_byte;
+        if (i_byte + 4 > bs->i_stream) {
+            break;                      /* do not read beyond the buffer */
+        }
+        if (is_start_code_prefix(data) && data[3] <= SC_SLICE_CODE_MAX) {
             return 1;
         }
         bs->i_bit_pos += 8;
@@ -104,7 +115,7 @@ int bs_get_start_code(davs2_bs_t *bs)
     int i_used_bytes = 0;
 
     /* find the start code '00 00 01 xx' */
-    while (i_left_bytes >= 4 && (*(uint32_t *)p_data & 0x00FFFFFF) != 0x00010000) {
+    while (i_left_bytes >= 4 && !is_start_code_prefix(p_data)) {
         p_data++;
         i_left_bytes--;
         i_used_bytes++;
@@ -216,7 +227,7 @@ int bs_dispose_pseudo_code(uint8_t *dst, uint8_t *src, int i_src)
 const uint8_t *
 find_start_code(const uint8_t *data, int len)
 {
-    while (len >= 4 && (*(uint32_t *)data & 0x00FFFFFF) != 0x00010000) {
+    while (len >= 4 && !is_start_code_prefix(data)) {
         data++;
         len--;
     }

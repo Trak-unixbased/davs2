@@ -46,6 +46,15 @@
 static ALWAYS_INLINE
 void pad_line_pixel(pel_t *pix, int width, int num_pad)
 {
+#if !HIGH_BIT_DEPTH
+    /* 8-bit samples: a plain memset is optimal on every architecture (NEON
+     * dup + stp q on AArch64) and avoids the type-punned 32/64-bit stores of
+     * the former code (strict aliasing, and possibly misaligned 64-bit
+     * stores, which fault on ARMv7 when compiled to strd) */
+    assert((num_pad & 3) == 0);
+    memset(pix - num_pad, pix[0],         num_pad * sizeof(pel_t));
+    memset(pix + width,   pix[width - 1], num_pad * sizeof(pel_t));
+#else
     pel4_t *p_l4 = (pel4_t *)(pix - num_pad);
     pel4_t *p_r4 = (pel4_t *)(pix + width);
     pel4_t l4 = pix[0];
@@ -86,6 +95,7 @@ void pad_line_pixel(pel_t *pix, int width, int num_pad)
         *p_r4++ = r4;              /* pad right */
     }
 #endif
+#endif  /* !HIGH_BIT_DEPTH */
 }
 
 /* ---------------------------------------------------------------------------

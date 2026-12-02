@@ -378,31 +378,42 @@ uint32_t davs2_cpu_detect(void)
 }
 #endif // if DAVS2_ARCH_X86
 
-#if SYS_LINUX && !(defined(__ARM_ARCH_7A__) || defined(__ARM_ARCH_7__))
-/* ---------------------------------------------------------------------------
- */
-int sched_getaffinity(pid_t pid, size_t cpusetsize, cpu_set_t *mask);
+#if SYS_LINUX
+#include <sched.h>
+#include <unistd.h>
 #endif
 
 /* ---------------------------------------------------------------------------
+ * number of CPUs usable by this process
+ * Fixes: ARMv7 builds always returned 2 (an armhf userland on a 12-core
+ * CIX CD8180 decoded with 2 threads only); the Linux code counted only the
+ * first 128 bits of the affinity mask; sched_getaffinity() was redeclared
+ * by hand (exception-specification mismatch with glibc in C++/clang).
  */
 int davs2_cpu_num_processors(void)
 {
 #if !HAVE_THREAD
     return 1;
-#elif defined(__ARM_ARCH_7A__) || defined(__ARM_ARCH_7__)
-    return 2;
 #elif SYS_WINDOWS
     return davs2_thread_num_processors_np();
 #elif SYS_LINUX
-    unsigned int bit;
     int np = 0;
     cpu_set_t p_aff;
 
-    memset(&p_aff, 0, sizeof(p_aff));
-    sched_getaffinity(0, sizeof(p_aff), &p_aff);
-    for (bit = 0; bit < sizeof(p_aff); bit++) {
-        np += (((uint8_t *)& p_aff)[bit / 8] >> (bit % 8)) & 1;
+    CPU_ZERO(&p_aff);
+    if (sched_getaffinity(0, sizeof(p_aff), &p_aff) == 0) {
+#if HAVE_CPU_COUNT
+        np = CPU_COUNT(&p_aff);
+#else
+        unsigned int bit;
+        for (bit = 0; bit < 8 * sizeof(p_aff); bit++) {
+            np += CPU_ISSET(bit, &p_aff) ? 1 : 0;
+        }
+#endif
+    }
+    if (np <= 0) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        np = (n > 0) ? (int)n : 1;
     }
     return np;
 

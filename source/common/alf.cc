@@ -370,6 +370,13 @@ static void vlc_read_alf_coeff(davs2_bs_t *bs, alf_param_t *alf_param)
     case IMG_Y:
         alf_param->filters_per_group = ue_v(bs, "ALF filter number");
         alf_param->filters_per_group = alf_param->filters_per_group + 1;
+        /* both values come straight from the bitstream and are used as write
+         * indices into 16-entry arrays (filterPattern[], coeffmulti[]):
+         * validate them (heap overflow with corrupted/crafted streams) */
+        if (alf_param->filters_per_group < 1 || alf_param->filters_per_group > ALF_NUM_VARS) {
+            davs2_log(NULL, DAVS2_LOG_ERROR, "invalid ALF filter number %d\n", alf_param->filters_per_group);
+            alf_param->filters_per_group = DAVS2_CLIP3(1, ALF_NUM_VARS, alf_param->filters_per_group);
+        }
 
         memset(alf_param->filterPattern, 0, ALF_NUM_VARS * sizeof(int));
         pre_symbole = 0;
@@ -380,6 +387,11 @@ static void vlc_read_alf_coeff(davs2_bs_t *bs, alf_param_t *alf_param)
                     symbol = ue_v(bs, "Region distance");
                 } else {
                     symbol = 1;
+                }
+                if (symbol < 0 || symbol + pre_symbole >= ALF_NUM_VARS) {
+                    davs2_log(NULL, DAVS2_LOG_ERROR, "invalid ALF region distance %d\n", symbol);
+                    alf_param->filters_per_group = f;   /* keep the filters parsed so far */
+                    break;
                 }
                 alf_param->filterPattern[symbol + pre_symbole] = 1;
                 pre_symbole += symbol;

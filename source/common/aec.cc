@@ -181,7 +181,11 @@ int aec_get_next_bit(aec_t *p_aec)
                 p_aec->i_byte_buf = (p_aec->i_byte_buf << 8) | p_buffer[i];
             }
         } else {
-            p_aec->b_bit_error = 1;
+            /* end of data: keep i_bits_to_go non-negative, otherwise this
+             * int8_t counter is decremented on every call and wraps around to
+             * +127 (shift by 127 of a 64-bit value: undefined behaviour) */
+            p_aec->i_bits_to_go = 0;
+            p_aec->b_bit_error  = 1;
             return 1;
         }
 #else
@@ -291,19 +295,20 @@ void update_ctx_lps(context_t *ctx)
 #if CTRL_OPT_AEC
 /* ---------------------------------------------------------------------------
  */
-void init_aec_context_tab(void)
+static void build_aec_context_tab(void *unused)
 {
-    static bool_t b_inited = 0;
     context_t ctx_i;
     context_t ctx_o;
     int cycno;
     int mps;
 
-    if (b_inited != 0) {
-        return;
-    }
-    /* init context table */
-    b_inited = 1;
+    UNUSED_PARAMETER(unused);
+    /* init context table
+     * NOTE: the tables are filled before the "initialized" state is published
+     * (see davs2_call_once). The former code set its flag first, so a second
+     * decoding thread could run the arithmetic decoder on half-filled tables
+     * (whole pictures corrupted with several threads, much more frequent on
+     * many-core weakly-ordered ARM CPUs). */
     ctx_i.v = 0;
     ctx_o.v = 0;
     memset(g_tab_ctx_mps, 0, sizeof(g_tab_ctx_mps));
@@ -347,6 +352,15 @@ void init_aec_context_tab(void)
             }
         }
     }
+}
+
+/* ---------------------------------------------------------------------------
+ * thread-safe, executed only once per process
+ */
+void init_aec_context_tab(void)
+{
+    static davs2_once_t aec_tab_once = DAVS2_ONCE_INIT;
+    davs2_call_once(&aec_tab_once, build_aec_context_tab, NULL);
 }
 #endif
 
@@ -854,6 +868,12 @@ int aec_read_mvd(aec_t *p_aec, context_t *p_ctx)
             if (l == 0) {
                 act_sym += (1 << golomb_order);
                 golomb_order++;
+                /* unbounded prefix in a corrupted stream: shift >= 32 and
+                 * signed overflow (undefined behaviour) */
+                if (golomb_order >= 24) {
+                    p_aec->b_bit_error = 1;
+                    AEC_RETURN_ON_ERROR(0);
+                }
             } else {
                 break;
             }
@@ -1142,7 +1162,7 @@ int aec_read_b_pdir(aec_t * p_aec, cu_t * p_cu)
         }
 
         pdir = dir2offset[pdir0][pdir1];
-    } else if (p_cu->i_cu_type >= PRED_2NxN || p_cu->i_cu_type <= PRED_nRx2N) {
+    } else if (p_cu->i_cu_type >= PRED_2NxN && p_cu->i_cu_type <= PRED_nRx2N) {  /* was '||' (always true) */
         /* act_ctx: 3, 4 */
         act_sym = biari_decode_symbol_continu0_ext(p_aec, p_ctx + 3, 32768, 2);
 
@@ -1230,7 +1250,7 @@ int aec_read_pdir_dhp(aec_t * p_aec, cu_t * p_cu)
 
     if (p_cu->i_cu_type == PRED_2Nx2N) {
         pdir = pdir0 = biari_decode_symbol(p_aec, p_ctx);
-    } else if (p_cu->i_cu_type >= PRED_2NxN || p_cu->i_cu_type <= PRED_nRx2N) {
+    } else if (p_cu->i_cu_type >= PRED_2NxN && p_cu->i_cu_type <= PRED_nRx2N) {  /* was '||' (always true) */
         pdir0 = biari_decode_symbol(p_aec, p_ctx + 1);
 
         symbol = biari_decode_symbol(p_aec, p_ctx + 2);
@@ -1404,7 +1424,7 @@ void aec_read_inter_pred_dir(aec_t * p_aec, cu_t *p_cu, davs2_t *h)
     int pdir = PDIR_FWD;
     int real_cu_type = p_cu->i_cu_type;
 
-    if ((h->i_frame_type == AVS2_B_SLICE)) {  // B frame
+    if (h->i_frame_type == AVS2_B_SLICE) {  // B frame
         if (real_cu_type >= PRED_2Nx2N && real_cu_type <= PRED_nRx2N) {
             pdir = aec_read_b_pdir(p_aec, p_cu);
         }
@@ -1677,7 +1697,9 @@ int cu_read_cbp(davs2_t *h, aec_t *p_aec, cu_t *p_cu, int scu_x, int scu_y)
         }
 
         h->i_last_dquant = i_delta_qp;
-        p_cu->i_qp = (int8_t)i_delta_qp + h->lcu.i_left_cu_qp;
+        /* clip to the legal range: QP indexes the dequantization and
+         * deblocking tables (out-of-bounds reads with corrupted streams) */
+        p_cu->i_qp = (int8_t)DAVS2_CLIP3(MIN_QP, MAX_QP, (int8_t)i_delta_qp + h->lcu.i_left_cu_qp);
     } else {
         p_cu->i_qp = (int8_t)h->i_qp;
     }
@@ -2054,6 +2076,12 @@ int aec_read_run_level(aec_t *p_aec, cu_t *p_cu, int num_cg, int b_luma, int is_
                         }
                         Level += (1 << golomb_order);
                         golomb_order++;
+                        /* levels are at most 16-bit in a valid stream: bound
+                         * the prefix (int overflow with corrupted streams) */
+                        if (golomb_order >= 24) {
+                            p_aec->b_bit_error = 1;
+                            AEC_RETURN_ON_ERROR(-1);
+                        }
                     }
 
                     while (golomb_order--) {

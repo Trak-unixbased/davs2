@@ -194,8 +194,9 @@ void *davs2_threadpool_thread(void *arg)
         pool->init_func(pool->init_arg, pool->init_arg2);
     }
 
-    /* loop until exit flag is set */
-    while (pool->i_exit != AVS2_EXIT_THREAD) {
+    /* loop until exit flag is set (read without the mutex here: acquire load,
+     * the flag is written with release semantics under the mutex) */
+    while (davs2_atomic_load_acq(&pool->i_exit) != AVS2_EXIT_THREAD) {
         threadpool_job_t *job = NULL;
 
         /* fetch a job */
@@ -337,7 +338,7 @@ void davs2_threadpool_delete(davs2_threadpool_t *pool)
     int i;
 
     davs2_thread_mutex_lock(&pool->run.mutex);   /* lock */
-    pool->i_exit = AVS2_EXIT_THREAD;
+    davs2_atomic_store_rel(&pool->i_exit, AVS2_EXIT_THREAD);
     davs2_thread_cond_broadcast(&pool->run.cv_fill);
     davs2_thread_mutex_unlock(&pool->run.mutex); /* unlock */
 

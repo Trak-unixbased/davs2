@@ -992,10 +992,18 @@ typedef struct davs2_row_rec_t {
     ALIGN32(pel_t       pred_blk[LCU_BUF_SIZE]);            /* temporary buffer used for prediction */
     // ALIGN32(pel_t       fdec_buf[MAX_CU_SIZE * (MAX_CU_SIZE + (MAX_CU_SIZE >> 1))]);
     struct lcu_intra_border_t {
-        ALIGN32(pel_t rec_left[MAX_CU_SIZE]);          /* Left border of current LCU */
-        ALIGN32(pel_t rec_top[MAX_CU_SIZE * 2 + 32]);  /* top-left, top and top-right samples (Reconstruction) of current LCU */
+        /* [0, MAX_CU_SIZE)        : left border of current LCU (stored reversed,
+         *                           addressed with negative offsets from the top row)
+         * [MAX_CU_SIZE, ...)      : top-left, top and top-right samples
+         * One array instead of two members (rec_left[] / rec_top[]): writing
+         * rec_top[-i] into the neighbouring member was undefined behaviour
+         * (GCC 14 -O3: -Wstringop-overflow). Memory layout is unchanged. */
+        ALIGN32(pel_t rec_border[MAX_CU_SIZE + MAX_CU_SIZE * 2 + 32]);
     } ctu_border[IMG_COMPONENTS];                      /* Y, U, V components */
 } davs2_row_rec_t;
+
+/* top border row (top-left sample at index 0) of a CTU border cache */
+#define CTU_REC_TOP(border)     ((border).rec_border + MAX_CU_SIZE)
 
 /* ---------------------------------------------------------------------------
  */

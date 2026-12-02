@@ -843,7 +843,15 @@ void inv_transform(davs2_row_rec_t *row_rec, coeff_t *p_coeff, cu_t *p_cu, int i
                    int b_secT, int blockidx, int i_luma_intra_mode)
 {
     int part_idx = PART_INDEX(bsx, bsy);
-    dct_t idct = gf_davs2.idct[part_idx][p_cu->dct_pattern[blockidx]];
+    int   dct_pattern = p_cu->dct_pattern[blockidx];
+    dct_t idct;
+
+    /* defensive: never index the function table with an invalid pattern
+     * (corrupted streams) */
+    if (dct_pattern < 0 || dct_pattern >= (int)(sizeof(gf_davs2.idct[0]) / sizeof(gf_davs2.idct[0][0]))) {
+        dct_pattern = 0;
+    }
+    idct = gf_davs2.idct[part_idx][dct_pattern];
 
     b_secT = b_secT && IS_INTRA(p_cu) && blockidx < 4;
 
@@ -906,7 +914,10 @@ void davs2_get_recons(davs2_row_rec_t *row_rec, cu_t *p_cu, int blockidx, cb_t *
     p_tu->v >>= b_wavelet_conducted;
     i_coeff = p_tu->w;
     p_coeff = get_quanted_coeffs(row_rec, p_cu, blockidx);
-    inv_transform(row_rec, p_coeff, p_cu, i_coeff, bsx, bsy, h->seq_info.enable_2nd_transform, blockidx, p_cu->intra_pred_modes[blockidx]);
+    /* intra_pred_modes[] has 4 (luma) entries: do not read it for chroma
+     * blocks 4/5 (out-of-bounds read; the value is only used for luma) */
+    inv_transform(row_rec, p_coeff, p_cu, i_coeff, bsx, bsy, h->seq_info.enable_2nd_transform, blockidx,
+                  b_luma ? p_cu->intra_pred_modes[blockidx] : 0);
     i_coeff <<= b_wavelet_conducted;
 
     if (b_luma) {

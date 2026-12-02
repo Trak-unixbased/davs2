@@ -85,6 +85,9 @@ int get_vlc_symbol(uint8_t *p_buf, int i_bit_pos, int *info, int i_buf)
     int info_bit;
     int inf;
 
+    if (byte_offset >= i_buf) {
+        return -1;              /* error: end of buffer */
+    }
     ctr_bit = (p_buf[byte_offset] & (1 << bit_offset));     // set up control bit
     while (ctr_bit == 0) {
         // find leading 1 bit
@@ -96,6 +99,13 @@ int get_vlc_symbol(uint8_t *p_buf, int i_bit_pos, int *info, int i_buf)
             // finish with current byte ?
             bit_offset = bit_offset + 8;
             byte_offset++;
+        }
+
+        /* corrupted streams: the leading-zero search used to run past the end
+         * of the buffer, and more than 30 leading zeros made the callers
+         * compute 1 << 31 or more (undefined behaviour) */
+        if (byte_offset >= i_buf || len > 31) {
+            return -1;          /* error */
         }
 
         ctr_bit = (p_buf[byte_offset] & (1 << bit_offset));  // set up control bit
@@ -113,7 +123,7 @@ int get_vlc_symbol(uint8_t *p_buf, int i_bit_pos, int *info, int i_buf)
             byte_offset++;
         }
 
-        if (byte_offset > i_buf) {
+        if (byte_offset >= i_buf) {   /* was '>': read one byte past the end */
             return -1;          /* error */
         }
 

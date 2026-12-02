@@ -483,7 +483,7 @@ static int parse_picture_header_intra(davs2_t *h, davs2_bs_t *bs)
 
     alf_read_param(h, bs);
 
-    h->i_qp = h->i_picture_qp;
+    h->i_qp = DAVS2_CLIP3(MIN_QP, MAX_QP, h->i_picture_qp);   /* corrupted streams */
     if (!is_valid_qp(h, h->i_qp)) {
         davs2_log(h, DAVS2_LOG_ERROR, "Invalid I Picture QP: %d\n", h->i_qp);
     }
@@ -681,7 +681,7 @@ static int parse_picture_header_inter(davs2_t *h, davs2_bs_t *bs)
 
     alf_read_param(h, bs);
 
-    h->i_qp = h->i_picture_qp;
+    h->i_qp = DAVS2_CLIP3(MIN_QP, MAX_QP, h->i_picture_qp);   /* corrupted streams */
     if (!is_valid_qp(h, h->i_qp)) {
         davs2_log(h, DAVS2_LOG_ERROR, "Invalid PB Picture QP: %d\n", h->i_qp);
     }
@@ -803,7 +803,7 @@ void parse_slice_header(davs2_t *h, davs2_bs_t *bs)
         h->i_slice_qp       = h->i_picture_qp;
         h->b_DQP            = 0;
     }
-    h->i_qp = h->i_slice_qp;
+    h->i_qp = DAVS2_CLIP3(MIN_QP, MAX_QP, h->i_slice_qp);     /* corrupted streams */
 
     if (!is_valid_qp(h, h->i_qp)) {
         davs2_log(h, DAVS2_LOG_ERROR, "Invalid Slice QP: %d\n", h->i_qp);
@@ -948,7 +948,13 @@ static void init_fdec(davs2_t *h, int64_t pts, int64_t dts)
     h->fdec->i_poc               = h->i_poc;
     h->fdec->i_coi               = h->i_coi;
     h->fdec->b_refered_by_others = h->rps.refered_by_others;
-    h->fdec->i_decoded_line      = -1;
+    /* reset the reconstruction progress before this frame can be referenced */
+    davs2_thread_mutex_lock(&h->fdec->mutex_recon);
+    davs2_atomic_store_rel(&h->fdec->i_decoded_line, -1);
+    for (i = 0; i < h->fdec->i_conds; i++) {
+        davs2_atomic_store_rel(&h->fdec->num_decoded_lcu_in_row[i], 0);
+    }
+    davs2_thread_mutex_unlock(&h->fdec->mutex_recon);
     h->fdec->i_pts               = pts;
     h->fdec->i_dts               = dts;
 
@@ -1260,28 +1266,24 @@ int task_get_references(davs2_t *h, int64_t pts, int64_t dts)
     for (i = 0; i < mgr->num_frames_to_remove; i++) {
         int coi_frame_to_remove = mgr->coi_remove_frame[i];
 
+        /* the frame state (COI/POC) is tested under the frame mutex: a
+         * decoding thread may release (clean) the frame concurrently, and the
+         * former unlocked test could then mark an unrelated, re-used frame as
+         * disposable */
         for (j = 0; j < mgr->dpbsize; j++) {
             frame = dpb[j];
 
-            if (!IS_VALID_FRAME(frame)) {
-                continue;
-            }
-
-            if (frame->i_coi == coi_frame_to_remove) {
+            davs2_thread_mutex_lock(&frame->mutex_frm);
+            if (IS_VALID_FRAME(frame) && frame->i_coi == coi_frame_to_remove) {
+                // assert(frame->i_disposable == 0);
+                if (frame->i_ref_count == 0) {
+                    clean_one_frame(frame);
+                } else {
+                    frame->i_disposable = 1;
+                }
+                davs2_thread_mutex_unlock(&frame->mutex_frm);
                 break;
             }
-        }
-
-        if (j < mgr->dpbsize) {
-            davs2_thread_mutex_lock(&frame->mutex_frm);
-            // assert(frame->i_disposable == 0);
-
-            if (frame->i_ref_count == 0) {
-                clean_one_frame(frame);
-            } else {
-                frame->i_disposable = 1;
-            }
-
             davs2_thread_mutex_unlock(&frame->mutex_frm);
         }
     }
@@ -1295,13 +1297,10 @@ int task_get_references(davs2_t *h, int64_t pts, int64_t dts)
             for (j = 0; j < mgr->dpbsize; j++) {
                 frame = dpb[j];
 
-                if (!IS_VALID_FRAME(frame)) {
-                    continue;
-                }
-
+                /* frame state tested under its mutex only (see above) */
                 davs2_thread_mutex_lock(&frame->mutex_frm);
 
-                if (frame->i_coi >= 0 && ref_frame_coi == frame->i_coi) {
+                if (IS_VALID_FRAME(frame) && frame->i_coi >= 0 && ref_frame_coi == frame->i_coi) {
                     assert(frame->i_disposable == 0);
                     assert(frame->b_refered_by_others != 0);
 
@@ -1344,13 +1343,10 @@ int task_get_references(davs2_t *h, int64_t pts, int64_t dts)
         for (i = 0; i < mgr->dpbsize; i++) {
             frame = dpb[i];
 
-            if (!IS_VALID_FRAME(frame)) {
-                continue;
-            }
-
             davs2_thread_mutex_lock(&frame->mutex_frm);
 
-            if (DAVS2_ABS(frame->i_poc - h->i_poc) >= MAX_POC_DISTANCE) {
+            /* frame state tested under its mutex only (see above) */
+            if (IS_VALID_FRAME(frame) && DAVS2_ABS(frame->i_poc - h->i_poc) >= MAX_POC_DISTANCE) {
                 if (frame->i_ref_count == 0) {
                     davs2_log(h, DAVS2_LOG_WARNING, "force to remove obsolete frame <poc: %d>.", frame->i_poc);
                     /* no one is holding reference to this frame: clean it ! */

@@ -48,13 +48,9 @@ ao_funcs_t gf_davs2 = {0};
 
 /* ---------------------------------------------------------------------------
  */
-void init_all_primitives(uint32_t cpuid)
+static void init_all_primitives_once(void *p_cpuid)
 {
-    if (gf_davs2.initial_count != 0) {
-        // already initialed
-        gf_davs2.initial_count++;
-        return;
-    }
+    uint32_t cpuid = *(const uint32_t *)p_cpuid;
 
     gf_davs2.initial_count = 1;
     gf_davs2.cpuid         = cpuid;
@@ -69,5 +65,17 @@ void init_all_primitives(uint32_t cpuid)
     davs2_deblock_init   (cpuid, &gf_davs2);
     davs2_sao_init       (cpuid, &gf_davs2);
     davs2_alf_init       (cpuid, &gf_davs2);
+}
 
+/* ---------------------------------------------------------------------------
+ * The function table is global to the process: it is filled exactly once and
+ * published only when complete. The former code marked the table as
+ * initialized *before* filling it, so a decoder opened concurrently from
+ * another thread (e.g. several streams in FFmpeg) could call NULL pointers.
+ * The CPU flags of the first caller are used (as before).
+ */
+void init_all_primitives(uint32_t cpuid)
+{
+    static davs2_once_t primitives_once = DAVS2_ONCE_INIT;
+    davs2_call_once(&primitives_once, init_all_primitives_once, &cpuid);
 }

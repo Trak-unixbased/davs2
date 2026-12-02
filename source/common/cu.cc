@@ -644,6 +644,12 @@ static int cu_read_all_coeffs(davs2_t *h, aec_t *p_aec, cu_t *p_cu)
                                                        blocksize, blocksize, i_tu_level,
                                                        1, intra_pred_class, b_swap_xy,
                                                        scale, shift, wq_size_id);
+            /* error check was missing for the non-split luma TU: a corrupted
+             * stream left dct_pattern[0] = -1, later used as an index into the
+             * IDCT function table (call through a wild pointer) */
+            if (p_cu->dct_pattern[0] < 0) {
+                return -1;
+            }
         }
     } else {
         int b_wavelet_conducted = (bit_size == B64X64_IN_BIT && p_cu->i_trans_size != TU_SPLIT_CROSS);
@@ -759,8 +765,11 @@ int cu_read_header(davs2_t *h, aec_t *p_aec, cu_t *p_cu, int pix_x, int pix_y, i
     }
 
     if (IS_INTRA(p_cu)) {
-        int size_8x8   = 1 << (p_cu->i_cu_level - B8X8_IN_BIT);
-        int size_16x16 = 1 << (p_cu->i_cu_level - B16X16_IN_BIT);
+        /* no negative shift for 8x8 CUs (undefined behaviour the optimizer
+         * may exploit; size_16x16 is only used by SDIP partitions, which do
+         * not exist for 8x8 CUs) */
+        int size_8x8   = 1 << DAVS2_MAX(p_cu->i_cu_level - B8X8_IN_BIT, 0);
+        int size_16x16 = p_cu->i_cu_level >= B16X16_IN_BIT ? 1 << (p_cu->i_cu_level - B16X16_IN_BIT) : 0;
         int y_4x4      = pix_y >> MIN_PU_SIZE_IN_BIT;
         int x_4x4      = pix_x >> MIN_PU_SIZE_IN_BIT;
 
@@ -889,10 +898,14 @@ void decoder_wait_lcu_row(davs2_t *h, davs2_frame_t *frame, int line)
     line = DAVS2_MAX(line, 0);
     line = DAVS2_MIN(line, h->i_height_in_lcu - 1);
 
-    if (frame->i_decoded_line < line && frame->num_decoded_lcu_in_row[line] < h->i_width_in_lcu + 1) {
+    /* acquire loads: pixels of the reference rows must be visible once their
+     * progress counters are seen (weakly-ordered ARM CPUs) */
+    if (davs2_atomic_load_acq(&frame->i_decoded_line) < line &&
+        davs2_atomic_load_acq(&frame->num_decoded_lcu_in_row[line]) < h->i_width_in_lcu + 1) {
         davs2_thread_mutex_lock(&frame->mutex_recon);
 
-        while (frame->i_decoded_line < line && frame->num_decoded_lcu_in_row[line] < h->i_width_in_lcu + 1) {
+        while (davs2_atomic_load_acq(&frame->i_decoded_line) < line &&
+               davs2_atomic_load_acq(&frame->num_decoded_lcu_in_row[line]) < h->i_width_in_lcu + 1) {
             davs2_thread_cond_wait(&frame->conds_lcu_row[line], &frame->mutex_recon);
         }
 

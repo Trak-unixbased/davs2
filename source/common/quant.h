@@ -93,7 +93,7 @@ int cu_get_chroma_qp(davs2_t * h, int luma_qp, int uv)
 #if HIGH_BIT_DEPTH
     const int bit_depth_offset = ((h->sample_bit_depth - 8) << 3);
     qp -= bit_depth_offset;
-    qp = qp < 0 ? qp : QP_SCALE_CR[qp];
+    qp = qp < 0 ? qp : QP_SCALE_CR[DAVS2_MIN(qp, 63)];   /* table has 64 entries */
     qp = DAVS2_CLIP3(0, 63 + bit_depth_offset, qp + bit_depth_offset);
 
 #else
@@ -112,6 +112,7 @@ static ALWAYS_INLINE
 void cu_get_quant_params(davs2_t * h, int qp, int bit_size, 
                          int *shift, int *scale)
 {
+    qp     = DAVS2_CLIP3(0, 79, qp);   /* IQ_SHIFT[] / IQ_TAB[] have 80 entries */
     *shift = IQ_SHIFT[qp] + (h->sample_bit_depth + 1) + bit_size - LIMIT_BIT;
     *scale = IQ_TAB[qp];
 }

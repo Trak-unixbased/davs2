@@ -62,6 +62,27 @@ $ ./configure
 $ make
 ```
 
+### Linux ARM64 (AArch64) / ARMv7 — ex. Orange Pi 6 Plus (CIX P1 CD8180)
+Ce dépôt ne contient pas d'assembleur NEON : le code C portable est compilé
+et auto‑vectorisé par le compilateur (Advanced SIMD, SVE2 avec
+`-mcpu=cortex-a720`).
+```
+$ sudo apt install build-essential dpkg-dev
+$ cd build/linux
+$ ./configure --enable-shared --extra-cflags="-mcpu=cortex-a720"   # GCC >= 14 ; GCC 13 : -march=armv9-a
+$ make -j$(nproc)
+$ ../../tests/run-tests.sh ./davs2        # test bit-exact, 1 à 12 threads
+```
+
+#### Paquet Debian / Ubuntu
+```
+$ ./build-deb.sh                          # build native sur la carte
+$ sudo apt install ./dist/davs2_*_arm64.deb
+$ sudo apt-mark hold davs2                # garder cette version face à libdavs2-16 de la distribution
+```
+Compilation croisée depuis x86‑64 : `sudo apt install g++-aarch64-linux-gnu qemu-user-static`
+puis `./build-deb.sh --arch arm64` (voir `./build-deb.sh --help`).
+
 ## Try it
 
 Decode AVS2 stream `test.avs` with `1` thread and output to a *YUV file* named `dec.yuv`.

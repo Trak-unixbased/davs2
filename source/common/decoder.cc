@@ -229,9 +229,11 @@ void wait_lcu_row_parsed(davs2_t *h, davs2_frame_t *frm, int lcu_xy)
 {
     UNUSED_PARAMETER(h);
 
-    if (lcu_xy > frm->i_parsed_lcu_xy) {
+    /* acquire: the LCU data written by the parsing thread is visible once
+     * the published index is seen (required on weakly-ordered ARM CPUs) */
+    if (lcu_xy > davs2_atomic_load_acq(&frm->i_parsed_lcu_xy)) {
         davs2_thread_mutex_lock(&frm->mutex_frm);   /* lock */
-        while (lcu_xy > frm->i_parsed_lcu_xy) {
+        while (lcu_xy > davs2_atomic_load_acq(&frm->i_parsed_lcu_xy)) {
             davs2_thread_cond_wait(&frm->cond_aec, &frm->mutex_frm);
         }
         davs2_thread_mutex_unlock(&frm->mutex_frm); /* unlock */
@@ -247,9 +249,9 @@ void wait_lcu_row_reconed(davs2_t *h, davs2_frame_t *frm, int wait_lcu_y, int wa
     UNUSED_PARAMETER(h);
     // wait_lcu_coded = DAVS2_MIN(h->i_width_in_lcu, wait_lcu_coded);
 
-    if (frm->num_decoded_lcu_in_row[wait_lcu_y] < wait_lcu_coded) {
+    if (davs2_atomic_load_acq(&frm->num_decoded_lcu_in_row[wait_lcu_y]) < wait_lcu_coded) {
         davs2_thread_mutex_lock(&frm->mutex_recon);   /* lock */
-        while (frm->num_decoded_lcu_in_row[wait_lcu_y] < wait_lcu_coded) {
+        while (davs2_atomic_load_acq(&frm->num_decoded_lcu_in_row[wait_lcu_y]) < wait_lcu_coded) {
             davs2_thread_cond_wait(&frm->conds_lcu_row[wait_lcu_y], &frm->mutex_recon);
         }
         davs2_thread_mutex_unlock(&frm->mutex_recon); /* unlock */
@@ -265,11 +267,12 @@ static void decoder_signal(davs2_t *h, davs2_frame_t *frame, int line)
     }
 
     davs2_thread_mutex_lock(&frame->mutex_recon);
-    frame->i_decoded_line++;
-    frame->num_decoded_lcu_in_row[line] = h->i_width_in_lcu + 3;
-    davs2_thread_mutex_unlock(&frame->mutex_recon);
-
+    /* release: the reconstructed (and padded) pixels of this row are visible
+     * to any thread that observes the new progress values */
+    davs2_atomic_store_rel(&frame->i_decoded_line, frame->i_decoded_line + 1);
+    davs2_atomic_store_rel(&frame->num_decoded_lcu_in_row[line], h->i_width_in_lcu + 3);
     davs2_thread_cond_broadcast(&frame->conds_lcu_row[line]);
+    davs2_thread_mutex_unlock(&frame->mutex_recon);
 }
 
 /* ---------------------------------------------------------------------------
@@ -408,7 +411,13 @@ static int decode_one_lcu_row(davs2_t *h, davs2_bs_t *bs, int i_lcu_y)
      */
     for (i_lcu_x = 0; i_lcu_x < width_in_lcu && h->decoding_error == 0; i_lcu_x++, lcu_xy++) {
         if (check_slice_header(h, bs, i_lcu_y) < 0) {
-            return -1;
+            /* corrupted slice header: flag the error and finish the row like
+             * any other decoding error. Returning here skipped the row signal
+             * and the picture output: davs2_decoder_flush() then waited
+             * forever, and with several threads every picture referencing
+             * this one dead-locked. */
+            h->decoding_error = 1;
+            break;
         }
 
 #if AVS2_TRACE
@@ -439,20 +448,20 @@ static int decode_one_lcu_row(davs2_t *h, davs2_bs_t *bs, int i_lcu_y)
 
         /* cache CTU top border for intra prediction */
         if (i_lcu_x == 0) {
-            memcpy(row_rec.ctu_border[0].rec_top + 1, h->intra_border[0], row_rec.ctu.i_ctu_w * 2 * sizeof(pel_t));
-            memcpy(row_rec.ctu_border[1].rec_top + 1, h->intra_border[1], row_rec.ctu.i_ctu_w * sizeof(pel_t));
-            memcpy(row_rec.ctu_border[2].rec_top + 1, h->intra_border[2], row_rec.ctu.i_ctu_w * sizeof(pel_t));
+            memcpy(CTU_REC_TOP(row_rec.ctu_border[0]) + 1, h->intra_border[0], row_rec.ctu.i_ctu_w * 2 * sizeof(pel_t));
+            memcpy(CTU_REC_TOP(row_rec.ctu_border[1]) + 1, h->intra_border[1], row_rec.ctu.i_ctu_w * sizeof(pel_t));
+            memcpy(CTU_REC_TOP(row_rec.ctu_border[2]) + 1, h->intra_border[2], row_rec.ctu.i_ctu_w * sizeof(pel_t));
         }
 
         decode_lcu_recon(h, &row_rec, h->i_lcu_level, h->lcu.i_pix_x, h->lcu.i_pix_y);
         
         rowrec_store_lcu_recon_samples(&row_rec);
         /* cache top and left samples for intra prediction of next CTU */
-        davs2_cache_lcu_border(row_rec.ctu_border[0].rec_top, h->intra_border[0] + row_rec.ctu.i_pix_x + row_rec.ctu.i_ctu_w - 1,
+        davs2_cache_lcu_border(CTU_REC_TOP(row_rec.ctu_border[0]), h->intra_border[0] + row_rec.ctu.i_pix_x + row_rec.ctu.i_ctu_w - 1,
                                row_rec.ctu.p_frec[0] + row_rec.ctu.i_ctu_w - 1,
                                row_rec.ctu.i_frec[0], row_rec.ctu.i_ctu_w, row_rec.ctu.i_ctu_h);
-        davs2_cache_lcu_border_uv(row_rec.ctu_border[1].rec_top, h->intra_border[1] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[1] + row_rec.ctu.i_ctu_w_c - 1,
-                                  row_rec.ctu_border[2].rec_top, h->intra_border[2] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[2] + row_rec.ctu.i_ctu_w_c - 1,
+        davs2_cache_lcu_border_uv(CTU_REC_TOP(row_rec.ctu_border[1]), h->intra_border[1] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[1] + row_rec.ctu.i_ctu_w_c - 1,
+                                  CTU_REC_TOP(row_rec.ctu_border[2]), h->intra_border[2] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[2] + row_rec.ctu.i_ctu_w_c - 1,
                                   row_rec.ctu.i_frec[1], row_rec.ctu.i_ctu_w_c, row_rec.ctu.i_ctu_h_c);
 
         /* backup bottom row pixels */
@@ -578,8 +587,13 @@ static int decode_one_lcu_row_parse(davs2_t *h, davs2_bs_t *bs, int i_lcu_y)
         h->b_slice_checked = (bool_t)aec_startcode_follows(&h->aec, 1);
         bs->i_bit_pos      = aec_bits_read(&h->aec);
 
-        h->fdec->i_parsed_lcu_xy = lcu_xy;
+        /* publish the parsed LCU under the mutex: the former unlocked store
+         * could be lost between the waiter's test and its cond_wait (hang), and
+         * had no release semantics (stale coefficients on ARM) */
+        davs2_thread_mutex_lock(&h->fdec->mutex_frm);
+        davs2_atomic_store_rel(&h->fdec->i_parsed_lcu_xy, lcu_xy);
         davs2_thread_cond_broadcast(&h->fdec->cond_aec);
+        davs2_thread_mutex_unlock(&h->fdec->mutex_frm);
     }
 
     /* save motion vectors for reference frame */
@@ -623,20 +637,20 @@ static int decode_lcu_row_recon(davs2_t *h, int i_lcu_y)
 
             /* cache CTU top border for intra prediction */
             if (i_lcu_x == 0) {
-                memcpy(row_rec.ctu_border[0].rec_top + 1, h->intra_border[0], row_rec.ctu.i_ctu_w * 2 * sizeof(pel_t));
-                memcpy(row_rec.ctu_border[1].rec_top + 1, h->intra_border[1], row_rec.ctu.i_ctu_w * sizeof(pel_t));
-                memcpy(row_rec.ctu_border[2].rec_top + 1, h->intra_border[2], row_rec.ctu.i_ctu_w * sizeof(pel_t));
+                memcpy(CTU_REC_TOP(row_rec.ctu_border[0]) + 1, h->intra_border[0], row_rec.ctu.i_ctu_w * 2 * sizeof(pel_t));
+                memcpy(CTU_REC_TOP(row_rec.ctu_border[1]) + 1, h->intra_border[1], row_rec.ctu.i_ctu_w * sizeof(pel_t));
+                memcpy(CTU_REC_TOP(row_rec.ctu_border[2]) + 1, h->intra_border[2], row_rec.ctu.i_ctu_w * sizeof(pel_t));
             }
 
             decode_lcu_recon(h, &row_rec, i_lcu_level, i_lcu_x << i_lcu_level, i_lcu_y << i_lcu_level);
 
             rowrec_store_lcu_recon_samples(&row_rec);
             /* cache top and left samples for intra prediction of next CTU */
-            davs2_cache_lcu_border(row_rec.ctu_border[0].rec_top, h->intra_border[0] + row_rec.ctu.i_pix_x + row_rec.ctu.i_ctu_w - 1,
+            davs2_cache_lcu_border(CTU_REC_TOP(row_rec.ctu_border[0]), h->intra_border[0] + row_rec.ctu.i_pix_x + row_rec.ctu.i_ctu_w - 1,
                                    row_rec.ctu.p_frec[0] + row_rec.ctu.i_ctu_w - 1,
                                    row_rec.ctu.i_frec[0], row_rec.ctu.i_ctu_w, row_rec.ctu.i_ctu_h);
-            davs2_cache_lcu_border_uv(row_rec.ctu_border[1].rec_top, h->intra_border[1] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[1] + row_rec.ctu.i_ctu_w_c - 1,
-                                      row_rec.ctu_border[2].rec_top, h->intra_border[2] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[2] + row_rec.ctu.i_ctu_w_c - 1,
+            davs2_cache_lcu_border_uv(CTU_REC_TOP(row_rec.ctu_border[1]), h->intra_border[1] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[1] + row_rec.ctu.i_ctu_w_c - 1,
+                                      CTU_REC_TOP(row_rec.ctu_border[2]), h->intra_border[2] + row_rec.ctu.i_pix_x_c + row_rec.ctu.i_ctu_w_c - 1, row_rec.ctu.p_frec[2] + row_rec.ctu.i_ctu_w_c - 1,
                                       row_rec.ctu.i_frec[1], row_rec.ctu.i_ctu_w_c, row_rec.ctu.i_ctu_h_c);
 
             /* backup bottom row pixels */
@@ -651,7 +665,9 @@ static int decode_lcu_row_recon(davs2_t *h, int i_lcu_y)
                 davs2_lcu_deblock(h, h->fdec, i_lcu_x, i_lcu_y);
             }
 
-            h->fdec->num_decoded_lcu_in_row[i_lcu_y]++;
+            /* single writer: atomic publication of the row progress */
+            davs2_atomic_store_rel(&h->fdec->num_decoded_lcu_in_row[i_lcu_y],
+                                   h->fdec->num_decoded_lcu_in_row[i_lcu_y] + 1);
         }
 
 
@@ -730,6 +746,17 @@ static int decode_lcu_row_recon(davs2_t *h, int i_lcu_y)
     return 0;
 }
 // #endif  // #if CTRL_AEC_THREAD
+
+/* ---------------------------------------------------------------------------
+ * thread-pool entry with the exact davs2_threadpool_func_t signature (calling
+ * decode_lcu_row_recon() through a cast function pointer of another type was
+ * undefined behaviour, and breaks with control-flow integrity checks)
+ */
+static void *decode_lcu_row_recon_task(void *arg1, int arg2)
+{
+    decode_lcu_row_recon((davs2_t *)arg1, arg2);
+    return NULL;
+}
 
 
 /* ---------------------------------------------------------------------------
@@ -1123,8 +1150,11 @@ void *decoder_decode_picture_data(void *arg1, int arg2)
         const int height_in_lcu = h->i_height_in_lcu;
         int lcu_y;
 
-        /* reset LCU decoding status */
-        memset(h->fdec->num_decoded_lcu_in_row, 0, sizeof(int) * h->i_height_in_lcu);
+        /* NOTE: the LCU decoding status (num_decoded_lcu_in_row) is reset in
+         * init_fdec(), before this frame can be used as a reference by another
+         * task. Resetting it here was too late: a task decoding the next frame
+         * could already wait on this one and see the stale "row done" values of
+         * a previous use of the buffer, then read non-reconstructed pixels. */
 
         // davs2_thread_mutex_lock(&mgr->mutex_aec);
         // mgr->num_active_decoders++;
@@ -1141,7 +1171,7 @@ void *decoder_decode_picture_data(void *arg1, int arg2)
 
             /* run reconstruction thread */
             davs2_threadpool_run((davs2_threadpool_t *)mgr->thread_pool,
-                                 (davs2_threadpool_func_t)decode_lcu_row_recon, h, 0,
+                                 decode_lcu_row_recon_task, h, 0,
                                  0);
             /* -------------------------------------------------------------
              * parse all LCU rows
@@ -1182,6 +1212,15 @@ void *decoder_decode_picture_data(void *arg1, int arg2)
         if (h->i_frame_type == AVS2_G_SLICE) {
             davs2_frame_copy_planes(h->f_background_ref, h->fdec);
         }
+
+        /* No slice found in this picture (corrupted stream). The picture was
+         * already counted in num_frames_in: output it flagged as erroneous and
+         * release its references, as the regular path does. Without this,
+         * davs2_decoder_flush() waited forever for it and the references it
+         * held were never released (DPB exhaustion). */
+        h->decoding_error = 1;
+        task_output_decoding_frame(h);
+        task_release_frames(h);
 
         /* task is free */
         task_unload_packet(h, h->task_info.curr_es_unit);

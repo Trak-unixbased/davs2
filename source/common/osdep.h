@@ -355,8 +355,58 @@ int davs2_threading_init(void);
 #if SYS_WINDOWS
 #define davs2_sleep_ms(x)              Sleep(x)
 #else
-#define davs2_sleep_ms(x)              usleep(x * 1000)
+#include <unistd.h>
+#define davs2_sleep_ms(x)              usleep((x) * 1000)
 #endif
+
+
+/* ---------------------------------------------------------------------------
+ * memory ordering between threads
+ *
+ * The decoder publishes its progress (parsed LCUs, reconstructed LCU rows)
+ * through plain integers that other threads read before taking a mutex.
+ * x86 is TSO, so this used to "work" there; AArch64/ARMv7 (e.g. the
+ * Cortex-A720/A520 cores of the CIX CD8180) are weakly ordered: without
+ * release/acquire semantics a thread may observe the new counter value
+ * before the coefficients / pixels it is meant to protect.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define davs2_atomic_load_acq(p)       __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define davs2_atomic_store_rel(p, v)   __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+#define davs2_atomic_cas(p, e, d)      __sync_bool_compare_and_swap((p), (e), (d))
+#elif defined(_MSC_VER)
+#define davs2_atomic_load_acq(p)       (MemoryBarrier(), *(p))
+#define davs2_atomic_store_rel(p, v)   do { MemoryBarrier(); *(p) = (v); } while (0)
+#define davs2_atomic_cas(p, e, d)      (_InterlockedCompareExchange((volatile long *)(p), (long)(d), (long)(e)) == (long)(e))
+#else
+#define davs2_atomic_load_acq(p)       (*(p))
+#define davs2_atomic_store_rel(p, v)   do { *(p) = (v); } while (0)
+#define davs2_atomic_cas(p, e, d)      ((*(p) == (e)) ? (*(p) = (d), 1) : 0)
+#endif
+
+/* ---------------------------------------------------------------------------
+ * thread-safe one-time initialization (no static mutex required)
+ *   state: 0 = not done, 1 = running, 2 = done
+ * "done" is published with release semantics only once the initialization is
+ * complete; a caller that reads "done" (acquire) sees the initialized data.
+ */
+typedef volatile long davs2_once_t;
+#define DAVS2_ONCE_INIT 0
+
+static inline void davs2_call_once(davs2_once_t *state, void (*init_func)(void *), void *arg)
+{
+    if (davs2_atomic_load_acq(state) == 2) {
+        return;                         /* fast path: already initialized */
+    }
+    if (davs2_atomic_cas(state, 0, 1)) {
+        init_func(arg);
+        davs2_atomic_store_rel(state, 2);
+        return;
+    }
+    while (davs2_atomic_load_acq(state) != 2) {
+        davs2_sleep_ms(1);              /* another thread is initializing */
+    }
+}
 
 
 /**

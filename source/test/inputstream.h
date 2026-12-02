@@ -52,7 +52,9 @@ static __inline
 const uint8_t *
 find_start_code(const uint8_t *data, int len) 
 {
-    while (len >= 4 && (*(int *)data & 0x00FFFFFF) != 0x00010000) {
+    /* byte accesses: the former '*(int *)data' load was unaligned (undefined
+     * behaviour, may fault on ARMv7) and assumed a little-endian CPU */
+    while (len >= 4 && !(data[0] == 0 && data[1] == 0 && data[2] == 1)) {
         ++data;
         --len;
     }
@@ -123,10 +125,18 @@ count_frames(uint8_t *data, int size)
 static int 
 read_input_file(davs2_input_param_t *p_param, uint8_t **data, int *size, int *frames, float errrate)
 {
-    /* get size of input file */
+    /* get size of input file (the whole stream is loaded in memory and
+     * addressed with 'int': refuse files that do not fit instead of
+     * overflowing) */
+    long file_size;
     fseek(p_param->g_infile, 0, SEEK_END);
-    *size = ftell(p_param->g_infile);
+    file_size = ftell(p_param->g_infile);
     fseek(p_param->g_infile, 0, SEEK_SET);
+    if (file_size <= 0 || file_size > 0x7FFFFFFFL - 1024) {
+        show_message(CONSOLE_RED, "invalid or too large input file (%ld bytes).\n", file_size);
+        return -1;
+    }
+    *size = (int)file_size;
 
     /* memory for stream buffer */
     if ((*data = (uint8_t *)calloc(*size + 1024, sizeof(uint8_t))) == NULL) {

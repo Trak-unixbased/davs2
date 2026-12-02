@@ -107,35 +107,16 @@ SRCS += common/ppc/mc.cc common/ppc/pixel.cc common/ppc/dct.cc \
         common/ppc/predict.cc
 endif
 
-# NEON optims
-ifeq ($(SYS_ARCH),ARM)
-# x264 ARM asm sources
-# ASMSRC += common/arm/cpu-a.S common/arm/pixel-a.S common/arm/mc-a.S \
-#           common/arm/dct-a.S common/arm/quant-a.S common/arm/deblock-a.S \
-#           common/arm/predict-a.S common/arm/bitstream-a.S
-# SRCS   += common/arm/mc-c.cc common/arm/predict-c.cc
-# x265 ARM asm sources
-ASMSRC += common/arm/blockcopy8.S common/arm/cpu-a.S common/arm/dct-a.S \
-          common/arm/ipfilter8.S common/arm/mc-a.S common/arm/pixel-util.S \
-          common/arm/sad-a.S common/arm/ssd-a.S
-OBJASM  = $(ASMSRC:%.S=%.o)
+# NEON optims (ARM / AArch64)
+# NOTE: the x264/x265 NEON sources that used to be listed here
+# (common/arm/*.S, common/aarch64/*.S, common/aarch64/{asm-offsets,mc-c,
+# predict-c}.cc) do not exist in this tree and broke every ARM build.
+# configure now builds the portable C code on ARM/AArch64, auto-vectorized
+# by the compiler (Advanced SIMD, SVE2 with -mcpu=cortex-a720 or -march=armv9-a).
+ifneq ($(filter ARM AARCH64,$(SYS_ARCH)),)
+ifneq ($(wildcard $(SRCPATH)/common/aarch64/*.S $(SRCPATH)/common/arm/*.S),)
+$(warning ARM assembly sources found but not wired into the build)
 endif
-
-# AArch64 NEON optims
-ifeq ($(SYS_ARCH),AARCH64)
-ASMSRC += common/aarch64/bitstream-a.S \
-          common/aarch64/cabac-a.S     \
-          common/aarch64/dct-a.S     \
-          common/aarch64/deblock-a.S \
-          common/aarch64/mc-a.S      \
-          common/aarch64/pixel-a.S   \
-          common/aarch64/predict-a.S \
-          common/aarch64/quant-a.S
-SRCS   += common/aarch64/asm-offsets.cc \
-          common/aarch64/mc-c.cc        \
-          common/aarch64/predict-c.cc
-OBJASM  = $(ASMSRC:%.S=%.o)
-OBJCHK += tools/checkasm-aarch64.o
 endif
 
 # MSA optims
@@ -231,14 +212,19 @@ $(OBJAVX):
 	@echo "\033[33m [Compiling]: $< \033[0m"
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# object file of a source file for the dependency rules (.cc and .c: the
+# former "%.cc=%.o" substitution left test/test.c unchanged, which produced
+# a circular "test.c <- test.c" dependency)
+dep_obj = $(patsubst $(SRCPATH)/%.c,%.o,$(patsubst $(SRCPATH)/%.cc,%.o,$(1)))
+
 .depend: config.mak
 	@rm -f .depend
 	@echo "\033[33m dependency file generation... \033[0m"
 ifeq ($(COMPILER),CL)
-	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCS) $(SRCCLI) $(SRCSO)), $(SRCPATH)/tools/msvsdepend.sh "$(CC)" "$(CFLAGS)" "$(SRC)" "$(SRC:$(SRCPATH)/%.cc=%.o)" 1>> .depend;)
+	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCS) $(SRCCLI) $(SRCSO)), $(SRCPATH)/tools/msvsdepend.sh "$(CC)" "$(CFLAGS)" "$(SRC)" "$(call dep_obj,$(SRC))" 1>> .depend;)
 	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCSAVX)), $(SRCPATH)/tools/msvsdepend.sh "$(CC)" "$(CFLAGS)" "$(SRC)" "$(SRC:$(SRCPATH)/%.cc=%.o)" 1>> .depend;)
 else
-	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCS) $(SRCCLI) $(SRCSO)), $(CC) $(CFLAGS) $(SRC) $(DEPMT) $(SRC:$(SRCPATH)/%.cc=%.o) $(DEPMM) 1>> .depend;)
+	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCS) $(SRCCLI) $(SRCSO)), $(CC) $(CFLAGS) $(SRC) $(DEPMT) $(call dep_obj,$(SRC)) $(DEPMM) 1>> .depend;)
 	@$(foreach SRC, $(addprefix $(SRCPATH)/, $(SRCSAVX)), $(CC) $(CFLAGS) $(SRC) $(DEPMT) $(SRC:$(SRCPATH)/%.cc=%.o) $(DEPMM) 1>> .depend;)
 endif
 
@@ -282,7 +268,7 @@ endif
 endif
 
 clean:
-	rm -f $(OBJS) $(OBJASM) $(OBJCLI) $(OBJSO) $(SONAME) 
+	rm -f $(OBJS) $(OBJAVX) $(OBJASM) $(OBJCLI) $(OBJSO) $(SONAME) $(IMPLIBNAME)
 	rm -f *.a *.lib *.exp *.pdb libdavs2.so* davs2 davs2.exe .depend TAGS
 	rm -f checkasm checkasm.exe $(OBJCHK) $(GENERATED) davs2_lookahead.cclbin
 	rm -f example example.exe $(OBJEXAMPLE)
@@ -293,7 +279,7 @@ distclean: clean
 
 install-cli: cli
 	$(INSTALL) -d $(DESTDIR)$(bindir)
-	$(INSTALL) davs2$(EXE) $(DESTDIR)$(bindir)
+	$(INSTALL) -m 755 davs2$(EXE) $(DESTDIR)$(bindir)
 
 install-lib-dev:
 	$(INSTALL) -d $(DESTDIR)$(includedir)
@@ -313,8 +299,8 @@ ifneq ($(IMPLIBNAME),)
 	$(INSTALL) -m 755 $(SONAME) $(DESTDIR)$(bindir)
 	$(INSTALL) -m 644 $(IMPLIBNAME) $(DESTDIR)$(libdir)
 else ifneq ($(SONAME),)
+	$(INSTALL) -m 644 $(SONAME) $(DESTDIR)$(libdir)
 	ln -f -s $(SONAME) $(DESTDIR)$(libdir)/libdavs2.$(SOSUFFIX)
-	$(INSTALL) -m 755 $(SONAME) $(DESTDIR)$(libdir)
 endif
 
 uninstall:
