@@ -1,0 +1,132 @@
+# **README davs2**
+
+[https\://gemini.google.com/app/de2d535043c232d2](https://gemini.google.com/app/de2d535043c232d2)
+
+*User prompt: Indique qu'est-ce que ce dépôt, à quoi sert ce projet, les pré-requis, la méthode et le processus pour l'installer, le configurer et le mettre en oeuvre en Créant le fichier readme.md de ce dépôt https\://github.com/Trak-unixbased/davs2.git*
+
+Response: Ce dépôt (Trak-unixbased/davs2) est un *fork* du projet open source **davs2** (initialement développé par le *Peking University Video Coding Lab* \- PKU-VCL). Il fournit une bibliothèque et un outil en ligne de commande pour le décodage vidéo haute performance conforme à la norme **AVS2-P2 / IEEE 1857.4** (souvent utilisée pour la diffusion Ultra-HD 4K/8K et complémentaire de l'encodeur xavs2).
+
+Voici le contenu complet prêt à l'emploi pour le fichier **README.md** de ce dépôt :
+
+`# davs2 — Décodeur vidéo open source AVS2-P2 / IEEE 1857.4`
+
+`**davs2** est un décodeur vidéo haute performance et open source implémentant la norme **AVS2-P2 (IEEE 1857.4)**. Ce dépôt est un fork de l'implémentation de référence conçue pour le décodage rapide de flux vidéo haute définition (1080p, 4K, 8K), notamment grâce à des optimisations assembleur SIMD (SSE, AVX2) et au traitement multithread.`
+
+`---`
+
+`## À quoi sert ce projet ?`
+
+``* **Décodage de flux bruts AVS2** : conversion de fichiers binaires compressés en AVS2 (`.avs2`, `.bin`) vers des formats vidéo bruts (`.yuv`).``  
+``* **Intégration multimédia (FFmpeg / VLC)** : fourniture de la bibliothèque partagée (`libdavs2`) permettant aux lecteurs et transcodeurs multimédias de prendre en charge le codec AVS2.``  
+``* **Développement C/C++** : mise à disposition d'une API C (`davs2.h`) pour intégrer le décodage matériel/logiciel AVS2 dans des applications tierces.``
+
+`---`
+
+`## Pré-requis`
+
+`Avant de compiler et d'installer **davs2**, assurez-vous de disposer des outils suivants sur un environnement Unix/Linux :`
+
+`` * **Compilateur C/C++** : `gcc` (version 4.8 ou supérieure) ou `clang` ``  
+`` * **Outils de compilation** : `make`, `bash`, `pkg-config` ``  
+``* **Assembleur (recommandé pour les performances)** : `yasm` (≥ 1.2.0) ou `nasm` (≥ 2.13) pour les optimisations x86 SIMD``  
+`` * **Gestionnaire de versions** : `git` ``
+
+`### Installation des pré-requis (Debian / Ubuntu)`
+
+```` ```bash ````  
+`sudo apt update`  
+`sudo apt install -y build-essential git yasm nasm pkg-config`
+
+## **Installation et configuration**
+
+### **1\. Cloner le dépôt**
+
+`git clone [https://github.com/Trak-unixbased/davs2.git](https://github.com/Trak-unixbased/davs2.git)`  
+`cd davs2`
+
+### **2\. Configurer la compilation**
+
+Rendez-vous dans le répertoire de compilation Linux et exécutez le script configure :
+
+`cd build/linux`  
+`./configure --enable-shared --enable-static`
+
+#### **Options de configuration courantes :**
+
+| Option | Description |
+| :---- | :---- |
+| \--prefix=/usr/local | Définit le répertoire d'installation (par défaut /usr/local). |
+| \--enable-shared | Compile la bibliothèque dynamique (libdavs2.so), requise pour FFmpeg. |
+| \--enable-static | Compile la bibliothèque statique (libdavs2.a). |
+| \--bit-depth=8 | Définit la profondeur de bits supportée (8 ou 10 bits). |
+| \--disable-asm | Désactive les optimisations assembleur (utile sur architectures non-x86 ou sans nasm/yasm). |
+
+### **3\. Compiler et installer**
+
+`make -j$(nproc)`  
+`sudo make install`  
+`sudo ldconfig`
+
+**Note :** sudo ldconfig met à jour le cache des bibliothèques partagées du système afin que libdavs2.so soit immédiatement reconnue.
+
+## **Mise en œuvre et utilisation**
+
+### **1\. Utilisation en ligne de commande (CLI)**
+
+Une fois installé, l'exécutable davs2 permet de décoder directement un flux élémentaire AVS2 vers un fichier YUV brut :
+
+`davs2 -i entree.avs2 -o sortie.yuv`
+
+#### **Paramètres principaux :**
+
+> * \-i / \--input : chemin vers le fichier vidéo d'entrée au format AVS2.  
+> * \-o / \--output : chemin vers le fichier de sortie YUV décompressé.  
+> * \-t / \--threads : nombre de threads alloués au décodage (ex. \-t 4).
+
+### **2\. Intégration avec FFmpeg**
+
+Pour lire ou transcoder des conteneurs (.ts, .mp4, .mkv) contenant une piste vidéo AVS2 avec FFmpeg, compilez FFmpeg avec le drapeau \--enable-libdavs2 :
+
+`./configure --enable-gpl --enable-libdavs2`  
+`make -j$(nproc)`
+
+Vous pourrez ensuite convertir un flux AVS2 avec :
+
+`ffmpeg -i video_avs2.ts -c:v libx264 sortie.mp4`
+
+### **3\. Intégration dans un projet C/C++**
+
+Incluez l'en-tête davs2.h et liez votre programme avec \-ldavs2 :
+
+`#include <davs2.h>`
+
+`// 1. Initialiser les paramètres et ouvrir le décodeur`  
+`davs2_param_t param = {0};`  
+`param.threads = 4;`  
+`void *decoder = davs2_decoder_open(&param);`
+
+`// 2. Envoyer les paquets compressés et récupérer les images décodées`  
+`// davs2_decoder_send_packet(decoder, &packet);`  
+`// davs2_decoder_recv_frame(decoder, &headerset, &picture);`
+
+`// 3. Fermer le décodeur`  
+`davs2_decoder_close(decoder);`
+
+Compilation de l'exemple :
+
+`gcc mon_programme.c -o mon_programme -ldavs2`
+
+## **Licence**
+
+Ce projet est distribué sous licence **GNU General Public License v2.0 (GPLv2)**. Consultez le fichier COPYING à la racine du dépôt pour plus de détails.
+
+`<ElicitationsGroup message="Pour aller plus loin avec ce dépôt :">`  
+  `<Elicitation label="Générer un fichier Dockerfile pour compiler davs2" query="Génère un fichier Dockerfile prêt à l'emploi pour cloner, compiler et installer [https://github.com/Trak-unixbased/davs2.git](https://github.com/Trak-unixbased/davs2.git) avec ses dépendances."/>`  
+  `<Elicitation label="Écrire un exemple complet en C utilisant l'API libdavs2" query="Écris un exemple complet et fonctionnel en langage C qui utilise la bibliothèque libdavs2 pour décoder un fichier AVS2 image par image."/>`  
+  `<Elicitation label="Adapter le README en anglais pour GitHub" query="Traduis et adapte ce fichier README.md en anglais professionnel pour le dépôt GitHub davs2."/>`  
+`</ElicitationsGroup>`
+
+`<FollowUp label="Souhaitez-vous que je génère également un script d'installation automatisé (install.sh) pour ce dépôt ?" query="Oui, génère un script bash install.sh automatisé pour installer les dépendances, compiler et configurer davs2 sur Linux."/>`
+
+---
+
